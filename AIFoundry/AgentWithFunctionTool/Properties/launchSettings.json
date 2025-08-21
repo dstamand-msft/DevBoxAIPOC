@@ -1,0 +1,11 @@
+{
+  "profiles": {
+    "ConsoleApp": {
+      "commandName": "Project",
+      "commandLineArgs": "--project-endpoint ***REMOVED*** --model-deployment-name gpt-4.1 --devcenter-url https://***REMOVED***-dc-devboxdemo.canadacentral.devcenter.azure.com/ --agent-id asst_6Xk4K2v3OIVygsMkMM2NfyhS",
+      "environmentVariables": {
+        "AZURE_TENANT_ID": "***REMOVED***"
+      }
+    }
+  }
+}
