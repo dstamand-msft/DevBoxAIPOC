@@ -1,19 +1,15 @@
-﻿using Azure;
+﻿using System.Text.Json;
+using AgentWithFunctionTool.Services;
+using Azure;
 using Azure.AI.Agents.Persistent;
 using Azure.AI.Projects;
-using Azure.Core;
-using Azure.Core.Pipeline;
-using Azure.Developer.DevCenter;
-using Azure.Developer.DevCenter.Models;
 using Azure.Identity;
-using Microsoft.Graph;
-using Microsoft.Graph.Models;
-using System.Text.Json;
 
-namespace ConsoleApp;
+namespace AgentWithFunctionTool;
 
-public class Agent
+public class AgentAIFoundry : IAgent
 {
+    private readonly IDevBoxService _devBoxService;
     private readonly Uri _projectEndpoint;
     private readonly Uri _devCenterEndpoint;
     private readonly string _modelDeploymentName;
@@ -21,11 +17,13 @@ public class Agent
     private PersistentAgentsClient _agentsClient;
     private PersistentAgent _agent;
 
-    public Agent(Uri projectEndpoint,
+    public AgentAIFoundry(IDevBoxService devBoxService,
+                Uri projectEndpoint,
                  Uri devCenterEndpoint,
                  string modelDeploymentDeploymentName,
                  string? agentId = null)
     {
+        _devBoxService = devBoxService;
         _projectEndpoint = projectEndpoint;
         _devCenterEndpoint = devCenterEndpoint;
         _modelDeploymentName = modelDeploymentDeploymentName;
@@ -92,12 +90,12 @@ public class Agent
                             userId = new
                             {
                                 Type = "string",
-                                Description = "The name, email or objectId of the user to create the dev box for. Use 'me' to refer to the user running the agent."
+                                Description = "The name, email or objectId of the user to create the dev box for. Use 'me' to refer to the user running the agent. The values should be a full name, me or an guid representing an object id."
                             },
                             name = new
                             {
                                 Type = "string",
-                                Description = "The dev box name"
+                                Description = "The name of the dev box. Should be minimum 3 characters and maximum 63, and should follow the regular expression pattern ^[a-zA-Z0-9][a-zA-Z0-9-_.]{2,62}$."
                             },
                             project = new
                             {
@@ -138,7 +136,7 @@ You are a helpful assistant to help users in managing their Microsoft Dev Box wh
         return _agent;
     }
 
-    public async Task RunAsync(string prompt, bool deleteThread = false, bool deleteAgent = false)
+    public async Task RunAsync(string prompt, IDictionary<string, object> options)
     {
         var agentsClient = GetManagementAgentsClient();
         var agent = await GetAgentAsync();
@@ -184,6 +182,7 @@ You are a helpful assistant to help users in managing their Microsoft Dev Box wh
                             result = await GetPoolNamesAsync(projectName);
                             break;
                         case "CreateDevBox":
+                            // TODO: add some error handling when the properties are not found for the LLM to take action
                             var userId = doc.RootElement.GetProperty("userId").GetString()!;
                             var devboxName = doc.RootElement.GetProperty("name").GetString()!;
                             var poolName = doc.RootElement.GetProperty("pool").GetString()!;
@@ -224,12 +223,12 @@ You are a helpful assistant to help users in managing their Microsoft Dev Box wh
             }
         }
 
-        if (deleteThread)
+        if (options.TryGetValue("deleteThread", out object? deleteThread) && (bool)deleteThread)
         {
             await agentsClient.Threads.DeleteThreadAsync(threadId: thread.Id);
         }
 
-        if (deleteAgent)
+        if (options.TryGetValue("deleteAgent", out object? deleteAgent) && (bool)deleteAgent)
         {
             await agentsClient.Administration.DeleteAgentAsync(agentId: agent.Id);
         }
@@ -237,75 +236,35 @@ You are a helpful assistant to help users in managing their Microsoft Dev Box wh
 
     private async Task<string> CreateDevBoxAsync(string userId, string projectName, string devboxName, string poolName)
     {
-        string userObjectId;
         var userObj = new { Name = userId };
-        if (userId != "me")
+
+        try
         {
-            var graphClient = new GraphServiceClient(new DefaultAzureCredential());
-            UserCollectionResponse? userResponse;
-            // Get the user from Graph using its full name or object Id
-            if (Guid.TryParse(userId, out var uObjId))
-            {
-                userResponse = await graphClient.Users.GetAsync(requestConfiguration =>
-                {
-                    requestConfiguration.QueryParameters.Filter = $"id eq '{uObjId}'";
-                    requestConfiguration.Headers.Add("ConsistencyLevel", "eventual");
-                });
-            }
-            else
-            {
-                userResponse = await graphClient.Users.GetAsync(requestConfiguration =>
-                {
-                    requestConfiguration.QueryParameters.Search = $"\"displayName:{userId}\"";
-                    requestConfiguration.Headers.Add("ConsistencyLevel", "eventual");
-                });
-            }
-
-
-            if (userResponse?.Value == null || userResponse.Value.Count == 0)
-            {
-                return JsonSerializer.Serialize(new { result = "Failed", Error = $"Failed to find the user with name or id {userId}" });
-            }
-
-            if (userResponse.Value.Count > 1)
-            {
-                var users = userResponse.Value.Select(u => new { u.DisplayName, u.Id }).ToList();
-                return JsonSerializer.Serialize(new
-                {
-                    result = "Failed", error = $"Multiple users with name or id {userId} found. Please specify",
-                    users = users
-                });
-            }
-
-            userObjectId = userResponse.Value.First().Id!;
+            await _devBoxService.CreateDevBoxAsync(_devCenterEndpoint, userId, projectName, devboxName, poolName);
         }
-        else
+        catch (GraphUserNotFoundException)
         {
-            userObjectId = "me";
+            return JsonSerializer.Serialize(new { result = "Failed", Error = $"Failed to find the user with name or id {userId}" });
         }
-
-        // process the ask
-        // see sdk ref: https://learn.microsoft.com/en-us/dotnet/api/overview/azure/developer.devcenter-readme?view=azure-dotnet
-        var options = new DevCenterClientOptions();
-        options.AddPolicy(new ApiVersionSelectorPolicy("2025-07-01-preview"), HttpPipelinePosition.PerCall);
-
-        var devBoxesClient = new DevBoxesClient(_devCenterEndpoint, new DefaultAzureCredential(), options);
-        await devBoxesClient.CreateDevBoxAsync(WaitUntil.Started, projectName, userObjectId, new DevBox(devboxName, poolName));
-
+        catch (GraphUserMultipleResultsFoundException mrex)
+        {
+            var users = mrex.UserResponse!.Value!.Select(u => new { u.DisplayName, u.Id }).ToList();
+            return JsonSerializer.Serialize(new
+            {
+                result = "Failed",
+                error = $"Multiple users with name or id {userId} found. Please specify",
+                users = users
+            });
+        }
+        
         var output = $"Dev Box '{devboxName}' has been created in pool '{poolName}' for user '{userObj}' in project '{projectName}'";
         await Console.Out.WriteLineAsync(output);
         return JsonSerializer.Serialize(new { DevBoxName = devboxName, PoolName = poolName, user = userObj, project = projectName, result = "Created" });
     }
 
-    private async Task<string> GetPoolNamesAsync(string? projectName)
+    private async Task<string> GetPoolNamesAsync(string projectName)
     {
-        var poolNames = new List<string>();
-        // see sdk ref: https://learn.microsoft.com/en-us/dotnet/api/overview/azure/developer.devcenter-readme?view=azure-dotnet
-        var devBoxesClient = new DevBoxesClient(_devCenterEndpoint, new DefaultAzureCredential());
-        await foreach (var pool in devBoxesClient.GetPoolsAsync(projectName))
-        {
-            poolNames.Add(pool.Name);
-        }
+        var poolNames = await _devBoxService.GetPoolNamesAsync(_devCenterEndpoint, projectName);
 
         await Console.Out.WriteLineAsync($"Fetched {poolNames.Count} pools");
 
