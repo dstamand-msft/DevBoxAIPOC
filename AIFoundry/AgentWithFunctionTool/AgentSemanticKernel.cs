@@ -17,7 +17,7 @@ public class AgentSemanticKernel : IAgent
     private readonly string _modelName;
 
     private Kernel? _kernel;
-    private ChatHistory _chatHistory = [];
+    private readonly ChatHistory _chatHistory = new ChatHistory();
 
     public AgentSemanticKernel(Uri azureOpenAiEndpoint,
                                string? azureOpenAiApiKey,
