@@ -1,7 +1,7 @@
 ﻿using Azure.Core;
 using Azure.Core.Pipeline;
 
-namespace ConsoleApp;
+namespace AgentWithFunctionTool;
 
 class ApiVersionSelectorPolicy : HttpPipelinePolicy
 {
